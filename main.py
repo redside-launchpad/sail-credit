@@ -759,18 +759,18 @@ async def _vct_lookup_event_name(event_id: str) -> Optional[str]:
     return await fetch_vlr_event_name(int(event_id))
 
 
-async def _vct_pending_bets_blocker(event_id: str) -> Optional[str]:
-    """VCT bets only resolve while their event is polled, so don't remove events with open bets."""
-    if not vct_service:
-        return None
-    pending = [row["match_id"] for row in await db.get_matches_with_pending_bets()]
-    count = vct_service.pending_bet_match_count(int(event_id), pending)
-    if count:
-        return (
-            f"**{count}** match(es) in this event still have pending bets. "
-            "Remove it once they've been paid out."
+async def require_admin(interaction: discord.Interaction) -> bool:
+    """Reply with an error and return False unless the user is a server administrator."""
+    if (
+        not isinstance(interaction.user, discord.Member)
+        or not interaction.user.guild_permissions.administrator
+    ):
+        await interaction.response.send_message(
+            embed=create_embed(message="You need admin priviliges to use this."),
+            ephemeral=True,
         )
-    return None
+        return False
+    return True
 
 
 def add_event_commands(
@@ -813,8 +813,11 @@ def add_event_commands(
         event=id_description,
         name="Display name for the tournament (defaults to its name on the source site).",
     )
+    @app_commands.default_permissions(administrator=True)
     @user_command()
     async def add_event(interaction: discord.Interaction, event: str, name: Optional[str] = None):
+        if not await require_admin(interaction):
+            return
         event_id = parse_event_id(event)
         if not event_id:
             await interaction.response.send_message(
@@ -853,8 +856,11 @@ def add_event_commands(
     @group.command(name="remove-event", description=f"Close a tournament for {label} betting.")
     @app_commands.describe(event="The tournament to remove.")
     @app_commands.autocomplete(event=event_autocomplete)
+    @app_commands.default_permissions(administrator=True)
     @user_command()
     async def remove_event(interaction: discord.Interaction, event: str):
+        if not await require_admin(interaction):
+            return
         event_id = parse_event_id(event) or event.strip()
         if removal_blocker:
             reason = await removal_blocker(event_id)
@@ -886,7 +892,6 @@ add_event_commands(
     parse_event_id=_parse_vct_event_id,
     lookup_event_name=_vct_lookup_event_name,
     get_service=lambda: vct_service,
-    removal_blocker=_vct_pending_bets_blocker,
 )
 
 bot.tree.add_command(vct_group)

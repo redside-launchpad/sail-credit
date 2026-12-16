@@ -281,6 +281,33 @@ async def scrape_match_page(match_id: int) -> Optional[VLRMatch]:
                 except ValueError:
                     pass
 
+    # Event the match belongs to, from the header's event link (e.g. /event/3121/...)
+    event_id = None
+    event_link = soup.select_one("a.match-header-event")
+    if event_link:
+        event_match = re.search(r"/event/(\d+)", event_link.get("href", ""))
+        if event_match:
+            event_id = int(event_match.group(1))
+
+    # Winner, from the final score: the winning side's score has a "winner" class.
+    # Scores appear in team order (team1 first).
+    winner = None
+    team1_score = None
+    team2_score = None
+    if status == "completed":
+        score_spans = header.select(".match-header-vs-score span[class*='match-header-vs-score-']")
+        if len(score_spans) >= 2:
+            classes = [" ".join(s.get("class", [])) for s in score_spans[:2]]
+            try:
+                team1_score = int(score_spans[0].get_text(strip=True))
+                team2_score = int(score_spans[1].get_text(strip=True))
+            except ValueError:
+                pass
+            if "match-header-vs-score-winner" in classes[0]:
+                winner = "team1"
+            elif "match-header-vs-score-winner" in classes[1]:
+                winner = "team2"
+
     return VLRMatch(
         match_id=match_id,
         team1_name=team1_name,
@@ -289,6 +316,10 @@ async def scrape_match_page(match_id: int) -> Optional[VLRMatch]:
         team2_odds=team2_odds,
         status=status,
         match_url=url,
+        winner=winner,
+        team1_score=team1_score,
+        team2_score=team2_score,
+        event_id=event_id,
     )
 
 

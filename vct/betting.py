@@ -58,7 +58,14 @@ class VCTBettingService:
     async def get_match(self, match_id: int) -> Optional[VLRMatch]:
         """Scrape a single match page for current data, so bets lock in fresh odds."""
         try:
-            return await scrape_match_page(match_id)
+            match = await scrape_match_page(match_id)
+            if not match:
+                return None
+            # Only matches from events that are currently open for betting
+            open_events = {int(e["event_id"]) for e in await db.get_betting_events("vct")}
+            if match.event_id not in open_events:
+                return None
+            return match
         except Exception as e:
             print(f"VCT get_match error: {e}")
             return None
@@ -72,13 +79,6 @@ class VCTBettingService:
         """Run the poll now instead of waiting for the next interval, e.g. after events change."""
         self.scheduler.modify_job("vct_poll", next_run_time=datetime.now(timezone.utc))
 
-    def pending_bet_match_count(self, event_id: int, pending_match_ids: List[int]) -> int:
-        """How many matches from an event (as of the last poll) still have pending bets."""
-        pending = set(pending_match_ids)
-        return sum(
-            1 for m in self.matches.values() if m.event_id == event_id and m.match_id in pending
-        )
-
     async def _poll(self):
         """Refresh all matches and odds from VLR.gg, then resolve any finished bets."""
         try:
@@ -90,7 +90,11 @@ class VCTBettingService:
 
             matches_with_bets = await db.get_matches_with_pending_bets()
             for row in matches_with_bets:
-                match = self.matches.get(row["match_id"])
+                # Fall back to the match page so bets resolve even if the event was removed
+                # or the event scrape missed the match.
+                match = self.matches.get(row["match_id"]) or await scrape_match_page(
+                    row["match_id"]
+                )
                 if match and match.status == "completed" and match.winner:
                     await self._resolve_match_bets(match)
 
