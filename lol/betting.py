@@ -9,8 +9,8 @@ import db
 from lol.polymarket import (
     LoLMatch,
     fetch_match,
+    fetch_matches,
     fetch_winner,
-    fetch_worlds_matches,
     refresh_odds,
 )
 
@@ -68,7 +68,7 @@ class LoLBettingService:
     async def get_match(self, match_id: int) -> Optional[LoLMatch]:
         """Fetch a single match for current data, so bets lock in fresh odds."""
         try:
-            return await fetch_match(match_id)
+            return await fetch_match(match_id, await self._get_tags())
         except Exception as e:
             print(f"LoL get_match error: {e}")
             return None
@@ -78,11 +78,21 @@ class LoLBettingService:
     ) -> List[Dict[str, Any]]:
         return await db.get_user_pending_lol_bets_for_match(discord_id, match_id)
 
+    async def _get_tags(self) -> Dict[str, str]:
+        """Polymarket tags open for betting, as {tag_slug: event_name}."""
+        return {e["event_id"]: e["name"] for e in await db.get_betting_events("lol")}
+
+    def trigger_poll(self):
+        """Run the poll now instead of waiting for the next interval, e.g. after events change."""
+        self.scheduler.modify_job("lol_poll", next_run_time=datetime.now(timezone.utc))
+
     async def _poll(self):
         """Refresh all matches and odds from Polymarket, then resolve any finished bets."""
         try:
-            matches = await fetch_worlds_matches()
-            if matches:
+            tags = await self._get_tags()
+            matches = await fetch_matches(tags)
+            # Replace even when empty if there are no events, so removed events' matches disappear
+            if matches or not tags:
                 self.matches = {m.match_id: m for m in matches}
 
             matches_with_bets = await db.get_lol_matches_with_pending_bets()

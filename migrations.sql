@@ -152,3 +152,15 @@ CREATE TABLE
         `match_id` TEXT,
         `channel_id` INTEGER
     );
+
+-- Tournaments open for betting, managed with /vct and /lol add-event / remove-event.
+-- `game` is 'vct' (event_id is a VLR.gg event ID) or 'lol' (event_id is a Polymarket tag slug).
+CREATE TABLE
+    IF NOT EXISTS `betting_events` (
+        `game` TEXT NOT NULL,
+        `event_id` TEXT NOT NULL,
+        `name` TEXT NOT NULL,
+        `added_by` INTEGER,
+        `added_at` INTEGER NOT NULL,
+        PRIMARY KEY (`game`, `event_id`)
+    );

@@ -9,7 +9,6 @@ POLYMARKET_API_URL = "https://gamma-api.polymarket.com"
 # Live order book. Gamma responses are CDN-cached for up to 5 minutes, so prices come from here instead.
 POLYMARKET_CLOB_URL = "https://clob.polymarket.com"
 POLYMARKET_BASE_URL = "https://polymarket.com"
-WORLDS_TAG_SLUG = "lol-worlds-2026"
 PAGE_LIMIT = 100
 
 
@@ -25,6 +24,7 @@ class LoLMatch:
     winner: Optional[str] = None  # "team1" or "team2"
     team1_score: Optional[int] = None
     team2_score: Optional[int] = None
+    event_slug: str = ""  # Polymarket tag slug of the event this match was fetched for
     series_name: str = ""
     match_url: str = ""
     # CLOB token IDs for the match winner market, used to fetch live prices
@@ -92,7 +92,7 @@ def _parse_series_score(score: str) -> tuple:
         return None, None
 
 
-def _parse_event(event: Dict[str, Any]) -> Optional[LoLMatch]:
+def _parse_event(event: Dict[str, Any], event_slug: str = "", event_name: str = "") -> Optional[LoLMatch]:
     """Build a LoLMatch from a Polymarket event. Returns None for non-match events (props, futures)."""
     moneyline = next(
         (m for m in event.get("markets", []) if m.get("sportsMarketType") == "moneyline"),
@@ -158,7 +158,8 @@ def _parse_event(event: Dict[str, Any]) -> Optional[LoLMatch]:
         winner=winner,
         team1_score=team1_score,
         team2_score=team2_score,
-        series_name=f"Worlds {stage}" if stage else "Worlds",
+        event_slug=event_slug,
+        series_name=" · ".join(p for p in (event_name, stage) if p),
         match_url=f"{POLYMARKET_BASE_URL}/event/{event.get('slug', '')}",
         token_ids=token_ids if len(token_ids) == 2 else [],
         condition_id=moneyline.get("conditionId") or "",
@@ -212,40 +213,59 @@ async def refresh_odds(matches: List[LoLMatch]) -> None:
         match.team2_odds = _price_to_odds(str(1 - price))
 
 
-async def fetch_worlds_matches() -> List[LoLMatch]:
-    """Fetch all LoL Worlds 2026 matches that have a match winner market, with live odds."""
-    matches = []
-    offset = 0
-    while True:
-        events = await _fetch_json(
-            "/events",
-            {"tag_slug": WORLDS_TAG_SLUG, "limit": PAGE_LIMIT, "offset": offset},
-        )
-        if not events:
-            break
-
-        for event in events:
-            match = _parse_event(event)
-            if match:
-                matches.append(match)
-
-        if len(events) < PAGE_LIMIT:
-            break
-        offset += PAGE_LIMIT
-
-    await refresh_odds(matches)
-    return matches
+async def fetch_tag_label(slug: str) -> Optional[str]:
+    """Look up a Polymarket tag's display name. Returns None if the tag doesn't exist."""
+    tag = await _fetch_json(f"/tags/slug/{slug}")
+    if not tag or not isinstance(tag, dict):
+        return None
+    return tag.get("label") or slug
 
 
-async def fetch_match(match_id: int) -> Optional[LoLMatch]:
-    """Fetch a single match by its Polymarket event ID, with live odds."""
+async def fetch_matches(tags: Dict[str, str]) -> List[LoLMatch]:
+    """
+    Fetch all matches with a match winner market from the given Polymarket tags
+    ({tag_slug: event_name}), with live odds.
+    """
+    matches: Dict[int, LoLMatch] = {}
+    for slug, name in tags.items():
+        offset = 0
+        while True:
+            events = await _fetch_json(
+                "/events",
+                {"tag_slug": slug, "limit": PAGE_LIMIT, "offset": offset},
+            )
+            if not events:
+                break
+
+            for event in events:
+                match = _parse_event(event, slug, name)
+                # An event can carry several of our tags; keep the first
+                if match and match.match_id not in matches:
+                    matches[match.match_id] = match
+
+            if len(events) < PAGE_LIMIT:
+                break
+            offset += PAGE_LIMIT
+
+    result = list(matches.values())
+    await refresh_odds(result)
+    return result
+
+
+async def fetch_match(match_id: int, tags: Optional[Dict[str, str]] = None) -> Optional[LoLMatch]:
+    """
+    Fetch a single match by its Polymarket event ID, with live odds.
+    If tags ({tag_slug: event_name}) is given, only matches from those tags are returned,
+    so bets can't be placed on arbitrary Polymarket events.
+    """
     event = await _fetch_json(f"/events/{match_id}")
     if not event:
         return None
-    # Only allow Worlds matches, not any Polymarket event ID
-    if not any(tag.get("slug") == WORLDS_TAG_SLUG for tag in event.get("tags", [])):
+    event_slugs = {tag.get("slug") for tag in event.get("tags", [])}
+    slug = next((s for s in (tags or {}) if s in event_slugs), "")
+    if tags is not None and not slug:
         return None
-    match = _parse_event(event)
+    match = _parse_event(event, slug, (tags or {}).get(slug, ""))
     if match:
         await refresh_odds([match])
     return match
