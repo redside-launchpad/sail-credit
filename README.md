@@ -4,6 +4,8 @@ The Sail Credit Bureau (SCB) is here to help organize members of the community i
 
 Made for Sail Hackathon 2024!
 
+> This line was added as part of a test pull request.
+
 # Functionality
 
 ### Party System
