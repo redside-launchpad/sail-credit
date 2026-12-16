@@ -596,7 +596,7 @@ async def casino_crash(interaction: discord.Interaction):
 @user_command()
 async def casino_coinflip(
     interaction: discord.Interaction,
-    amount: app_commands.Range[int, 10, 1000],
+    amount: app_commands.Range[int, 10],
     choice: Literal["heads", "tails"],
 ):
 
@@ -612,7 +612,8 @@ async def casino_coinflip(
     current_ssc = get_balance(interaction)
     if current_ssc < amount:
         await interaction.response.send_message(
-            embed="You don't have enough SSC to bet!"
+            embed=create_embed(message="You don't have enough SSC to bet!"),
+            ephemeral=True,
         )
         return
 
