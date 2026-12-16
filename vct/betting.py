@@ -68,11 +68,24 @@ class VCTBettingService:
     ) -> List[Dict[str, Any]]:
         return await db.get_user_pending_bets_for_match(discord_id, match_id)
 
+    def trigger_poll(self):
+        """Run the poll now instead of waiting for the next interval, e.g. after events change."""
+        self.scheduler.modify_job("vct_poll", next_run_time=datetime.now(timezone.utc))
+
+    def pending_bet_match_count(self, event_id: int, pending_match_ids: List[int]) -> int:
+        """How many matches from an event (as of the last poll) still have pending bets."""
+        pending = set(pending_match_ids)
+        return sum(
+            1 for m in self.matches.values() if m.event_id == event_id and m.match_id in pending
+        )
+
     async def _poll(self):
         """Refresh all matches and odds from VLR.gg, then resolve any finished bets."""
         try:
-            matches = await scrape_all_match_data()
-            if matches:
+            events = {int(e["event_id"]): e["name"] for e in await db.get_betting_events("vct")}
+            matches = await scrape_all_match_data(events)
+            # Replace even when empty if there are no events, so removed events' matches disappear
+            if matches or not events:
                 self.matches = {m.match_id: m for m in matches}
 
             matches_with_bets = await db.get_matches_with_pending_bets()

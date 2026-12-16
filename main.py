@@ -1,5 +1,6 @@
 import asyncio
 import os
+import re
 import time
 from typing import Literal, Optional
 from zoneinfo import ZoneInfo
@@ -12,6 +13,7 @@ import db
 from models import SerializableMessage
 from party import Party, PartyService, STARTING_SSC
 from vct.betting import VCTBettingService, MIN_BET
+from vct.scraper import fetch_event_name as fetch_vlr_event_name
 from vct.views import (
     build_matches_pages,
     build_user_bets_pages,
@@ -19,6 +21,7 @@ from vct.views import (
 )
 from lol.betting import LoLBettingService, MIN_BET as LOL_MIN_BET
 from lol import views as lol_views
+from lol.polymarket import fetch_tag_label
 from ranked.betting import MAX_LINKED_ACCOUNTS, MIN_BET as RANKED_MIN_BET, RankedBettingService
 from ranked.league import LeagueClient, load_riot_key
 from ranked.valorant import ValorantClient, load_henrik_key
@@ -739,17 +742,164 @@ async def vct_leaderboard(interaction: discord.Interaction):
     )
 
 
+def _parse_vct_event_id(raw: str) -> Optional[str]:
+    """Accept a VLR.gg event ID or URL (e.g. https://www.vlr.gg/event/3121/red-bull-home-ground-2026)."""
+    raw = raw.strip()
+    match = re.search(r"/event/(?:matches/)?(\d+)", raw) or re.fullmatch(r"(\d+)", raw)
+    return match.group(1) if match else None
+
+
+def _parse_lol_event_id(raw: str) -> Optional[str]:
+    """Accept a Polymarket tag slug (e.g. lol-worlds-2026)."""
+    raw = raw.strip().lower()
+    return raw if re.fullmatch(r"[a-z0-9-]+", raw) else None
+
+
+async def _vct_lookup_event_name(event_id: str) -> Optional[str]:
+    return await fetch_vlr_event_name(int(event_id))
+
+
+async def _vct_pending_bets_blocker(event_id: str) -> Optional[str]:
+    """VCT bets only resolve while their event is polled, so don't remove events with open bets."""
+    if not vct_service:
+        return None
+    pending = [row["match_id"] for row in await db.get_matches_with_pending_bets()]
+    count = vct_service.pending_bet_match_count(int(event_id), pending)
+    if count:
+        return (
+            f"**{count}** match(es) in this event still have pending bets. "
+            "Remove it once they've been paid out."
+        )
+    return None
+
+
+def add_event_commands(
+    group: app_commands.Group,
+    game: str,
+    label: str,
+    id_description: str,
+    parse_event_id,
+    lookup_event_name,
+    get_service,
+    removal_blocker=None,
+):
+    """Add `events`, `add-event` and `remove-event` commands for managing which tournaments can be bet on."""
+
+    async def event_autocomplete(interaction: discord.Interaction, current: str):
+        events = await db.get_betting_events(game)
+        current = current.lower()
+        return [
+            app_commands.Choice(name=f"{e['name']} ({e['event_id']})"[:100], value=e["event_id"])
+            for e in events
+            if current in e["name"].lower() or current in e["event_id"].lower()
+        ][:25]
+
+    @group.command(name="events", description=f"List the tournaments open for {label} betting.")
+    @user_command()
+    async def list_events(interaction: discord.Interaction):
+        events = await db.get_betting_events(game)
+        message = (
+            "\n".join(f"- **{e['name']}** (`{e['event_id']}`)" for e in events)
+            if events
+            else "No tournaments are open for betting."
+        )
+        await interaction.response.send_message(
+            embed=create_embed(title=f"{label} Betting Tournaments", message=message),
+            ephemeral=True,
+        )
+
+    @group.command(name="add-event", description=f"Open a tournament for {label} betting.")
+    @app_commands.describe(
+        event=id_description,
+        name="Display name for the tournament (defaults to its name on the source site).",
+    )
+    @user_command()
+    async def add_event(interaction: discord.Interaction, event: str, name: Optional[str] = None):
+        event_id = parse_event_id(event)
+        if not event_id:
+            await interaction.response.send_message(
+                embed=create_embed(message=f"`{event}` isn't a valid event. Expected {id_description[0].lower()}{id_description[1:]}"),
+                ephemeral=True,
+            )
+            return
+
+        await interaction.response.defer(ephemeral=True)
+        source_name = await lookup_event_name(event_id)
+        if not source_name:
+            await interaction.followup.send(
+                embed=create_embed(message=f"Couldn't find event `{event_id}`. Double check the ID and try again."),
+                ephemeral=True,
+            )
+            return
+
+        display_name = (name or source_name).strip()
+        if not await db.add_betting_event(game, event_id, display_name, interaction.user.id):
+            await interaction.followup.send(
+                embed=create_embed(message=f"`{event_id}` is already open for betting."),
+                ephemeral=True,
+            )
+            return
+
+        service = get_service()
+        if service:
+            service.trigger_poll()
+        await interaction.followup.send(
+            embed=create_embed(
+                message=f"Opened **{display_name}** (`{event_id}`) for {label} betting. Matches will show up in a minute or two."
+            ),
+            ephemeral=True,
+        )
+
+    @group.command(name="remove-event", description=f"Close a tournament for {label} betting.")
+    @app_commands.describe(event="The tournament to remove.")
+    @app_commands.autocomplete(event=event_autocomplete)
+    @user_command()
+    async def remove_event(interaction: discord.Interaction, event: str):
+        event_id = parse_event_id(event) or event.strip()
+        if removal_blocker:
+            reason = await removal_blocker(event_id)
+            if reason:
+                await interaction.response.send_message(embed=create_embed(message=reason), ephemeral=True)
+                return
+
+        if not await db.remove_betting_event(game, event_id):
+            await interaction.response.send_message(
+                embed=create_embed(message=f"`{event_id}` isn't open for betting. See `/{group.name} events`."),
+                ephemeral=True,
+            )
+            return
+
+        service = get_service()
+        if service:
+            service.trigger_poll()
+        await interaction.response.send_message(
+            embed=create_embed(message=f"Removed `{event_id}` from {label} betting."),
+            ephemeral=True,
+        )
+
+
+add_event_commands(
+    vct_group,
+    game="vct",
+    label="VCT",
+    id_description="VLR.gg event ID or URL, e.g. 3121 or https://www.vlr.gg/event/3121/...",
+    parse_event_id=_parse_vct_event_id,
+    lookup_event_name=_vct_lookup_event_name,
+    get_service=lambda: vct_service,
+    removal_blocker=_vct_pending_bets_blocker,
+)
+
 bot.tree.add_command(vct_group)
 
 
 # --- LoL Betting ---
 
-lol_group = app_commands.Group(name="lol", description="Bet on LoL Worlds matches!")
+lol_group = app_commands.Group(name="lol", description="Bet on LoL esports matches!")
 
 lol_service: Optional[LoLBettingService] = None
 
 
-@lol_group.command(name="matches", description="View LoL Worlds matches and odds.")
+@lol_group.command(name="matches", description="View LoL matches and odds.")
 @user_command()
 async def lol_matches(interaction: discord.Interaction):
     if not lol_service:
@@ -776,7 +926,7 @@ async def lol_matches(interaction: discord.Interaction):
     await interaction.followup.send(embed=pages[0], view=MessageBook(interaction.user.id, pages))
 
 
-@lol_group.command(name="bet", description="Bet SSC on a LoL Worlds match.")
+@lol_group.command(name="bet", description="Bet SSC on a LoL match.")
 @user_command()
 async def lol_bet(interaction: discord.Interaction):
     if not lol_service:
@@ -829,6 +979,16 @@ async def lol_leaderboard(interaction: discord.Interaction):
         ),
     )
 
+
+add_event_commands(
+    lol_group,
+    game="lol",
+    label="LoL",
+    id_description="Polymarket tag slug, e.g. lol-worlds-2026",
+    parse_event_id=_parse_lol_event_id,
+    lookup_event_name=fetch_tag_label,
+    get_service=lambda: lol_service,
+)
 
 bot.tree.add_command(lol_group)
 

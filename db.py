@@ -39,10 +39,27 @@ async def run_migrations():
         await db.execute("ALTER TABLE sail_credit_log ADD COLUMN season_id INTEGER")
         await db.commit()
 
+    # Seed betting_events only when the table is first created, so removed events stay removed.
+    async with db.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'betting_events'"
+    ) as cursor:
+        seed_betting_events = await cursor.fetchone() is None
+
     with open("migrations.sql", "r") as f:
         script = f.read()
     await db.executescript(script)
     await db.commit()
+
+    if seed_betting_events:
+        now = int(time.time())
+        await db.executemany(
+            "INSERT OR IGNORE INTO betting_events (game, event_id, name, added_by, added_at) VALUES (?, ?, ?, NULL, ?)",
+            [
+                ("vct", "3121", "Red Bull Home Ground 2026", now),
+                ("lol", "lol-worlds-2026", "LoL Worlds 2026", now),
+            ],
+        )
+        await db.commit()
 
     async with db.execute("PRAGMA table_info(sail_credit_log)") as cursor:
         columns = {row["name"] for row in await cursor.fetchall()}
@@ -405,6 +422,37 @@ async def get_daily_reward_streak(user_id: int) -> int:
             break  # gap in the streak
 
     return streak
+
+
+# --- Betting Events (tournaments open for VCT / LoL betting) ---
+
+
+async def get_betting_events(game: str) -> List[Dict[str, Any]]:
+    async with db.execute(
+        "SELECT * FROM betting_events WHERE game = ? ORDER BY added_at",
+        (game,),
+    ) as cursor:
+        return await cursor.fetchall()
+
+
+async def add_betting_event(game: str, event_id: str, name: str, added_by: int) -> bool:
+    """Add an event. Returns False if it was already added."""
+    cursor = await db.execute(
+        "INSERT OR IGNORE INTO betting_events (game, event_id, name, added_by, added_at) VALUES (?, ?, ?, ?, ?)",
+        (game, event_id, name, added_by, int(time.time())),
+    )
+    await db.commit()
+    return cursor.rowcount > 0
+
+
+async def remove_betting_event(game: str, event_id: str) -> bool:
+    """Remove an event. Returns False if it wasn't found."""
+    cursor = await db.execute(
+        "DELETE FROM betting_events WHERE game = ? AND event_id = ?",
+        (game, event_id),
+    )
+    await db.commit()
+    return cursor.rowcount > 0
 
 
 # --- VCT Betting ---

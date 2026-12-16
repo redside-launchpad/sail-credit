@@ -7,10 +7,6 @@ import aiohttp
 from bs4 import BeautifulSoup
 
 VLR_BASE_URL = "https://www.vlr.gg"
-# VLR.gg event IDs to offer betting on, with the display name for each
-VCT_EVENTS: Dict[int, str] = {
-    3121: "Red Bull Home Ground 2026",
-}
 USER_AGENT = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 
 
@@ -28,6 +24,7 @@ class VLRMatch:
     winner: Optional[str] = None  # "team1" or "team2"
     team1_score: Optional[int] = None
     team2_score: Optional[int] = None
+    event_id: Optional[int] = None
     event_name: str = ""
     series_name: str = ""
     match_url: str = ""
@@ -56,10 +53,22 @@ def _parse_match_id_from_href(href: str) -> Optional[int]:
     return None
 
 
-async def scrape_event_matches() -> List[VLRMatch]:
-    """Scrape all matches from every event in VCT_EVENTS."""
+async def fetch_event_name(event_id: int) -> Optional[str]:
+    """Look up an event's name on VLR.gg. Returns None if the event doesn't exist."""
+    html = await _fetch_page(f"{VLR_BASE_URL}/event/{event_id}")
+    if not html:
+        return None
+    soup = BeautifulSoup(html, "html.parser")
+    title = soup.select_one("h1.event-header-main-title") or soup.select_one("h1")
+    if not title:
+        return None
+    return title.get_text(strip=True) or None
+
+
+async def scrape_event_matches(events: Dict[int, str]) -> List[VLRMatch]:
+    """Scrape all matches from every event, given as {event_id: event_name}."""
     matches = []
-    for event_id, event_name in VCT_EVENTS.items():
+    for event_id, event_name in events.items():
         matches.extend(await _scrape_single_event(event_id, event_name))
     return matches
 
@@ -150,6 +159,7 @@ async def _scrape_single_event(event_id: int, event_name: str) -> List[VLRMatch]
             team2_score=team2_score,
             status=status,
             winner=winner,
+            event_id=event_id,
             event_name=event_name,
             series_name=series_name,
             match_url=f"{VLR_BASE_URL}{href}",
@@ -282,12 +292,12 @@ async def scrape_match_page(match_id: int) -> Optional[VLRMatch]:
     )
 
 
-async def scrape_all_match_data() -> List[VLRMatch]:
+async def scrape_all_match_data(events: Dict[int, str]) -> List[VLRMatch]:
     """
-    Scrape all matches from the VCT_EVENTS event pages,
+    Scrape all matches from the given event pages ({event_id: event_name}),
     then fetch odds for upcoming matches from individual pages.
     """
-    matches = await scrape_event_matches()
+    matches = await scrape_event_matches(events)
 
     # Fetch odds for upcoming/live matches
     for match in matches:

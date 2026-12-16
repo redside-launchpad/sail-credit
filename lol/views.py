@@ -35,7 +35,7 @@ def _status_emoji(status: str) -> str:
 def build_matches_pages(
     matches: List["LoLMatch"], per_page: int = 5
 ) -> List[discord.Embed]:
-    """Build a list of embeds for LoL Worlds matches, one per page."""
+    """Build a list of embeds for LoL matches, one per page."""
     bettable = sorted(
         (m for m in matches if m.status in ("upcoming", "live")),
         key=lambda m: m.scheduled_time or 0,
@@ -50,7 +50,7 @@ def build_matches_pages(
     if not all_matches:
         return [
             create_embed(
-                title="🏆 LoL Worlds 2026 — Matches",
+                title="🏆 LoL — Matches",
                 message="No matches found! Try again later.",
             )
         ]
@@ -95,7 +95,7 @@ def build_matches_pages(
 
         pages.append(
             create_embed(
-                title="🏆 LoL Worlds 2026 — Matches",
+                title="🏆 LoL — Matches",
                 message="\n".join(lines),
             )
         )
