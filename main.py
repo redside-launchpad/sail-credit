@@ -815,6 +815,13 @@ def add_event_commands(
     )
     @user_command()
     async def add_event(interaction: discord.Interaction, event: str, name: Optional[str] = None):
+        if not interaction.user.guild_permissions.manage_messages:
+            await interaction.response.send_message(
+                embed=create_embed(message="You need the **Manage Messages** permission to use this."),
+                ephemeral=True,
+            )
+            return
+
         event_id = parse_event_id(event)
         if not event_id:
             await interaction.response.send_message(
@@ -855,6 +862,13 @@ def add_event_commands(
     @app_commands.autocomplete(event=event_autocomplete)
     @user_command()
     async def remove_event(interaction: discord.Interaction, event: str):
+        if not interaction.user.guild_permissions.manage_messages:
+            await interaction.response.send_message(
+                embed=create_embed(message="You need the **Manage Messages** permission to use this."),
+                ephemeral=True,
+            )
+            return
+
         event_id = parse_event_id(event) or event.strip()
         if removal_blocker:
             reason = await removal_blocker(event_id)
